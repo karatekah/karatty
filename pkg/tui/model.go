@@ -17,8 +17,9 @@ import (
 )
 
 type listed struct {
-	rooms []protocol.Conversation
-	err   error
+	rooms  []protocol.Conversation
+	openID string
+	err    error
 }
 type arrived struct {
 	generation int
@@ -29,6 +30,10 @@ type sent struct {
 	generation int
 	message    protocol.Message
 	err        error
+}
+type clipboardResult struct {
+	roomID string
+	msg    tea.Msg
 }
 type directResult struct {
 	action   string
@@ -55,11 +60,16 @@ type identityBackend interface {
 type pendingBackend interface {
 	Pending(string) []protocol.Send
 }
+type draft struct {
+	text   string
+	cursor int
+}
 type Model struct {
 	ctx           context.Context
 	backend       client.Backend
 	rooms         []protocol.Conversation
 	selected      int
+	drafts        map[string]draft
 	input         textinput.Model
 	view          viewport.Model
 	width, height int
@@ -82,42 +92,92 @@ func New(ctx context.Context, b client.Backend) *Model {
 	in.Placeholder = "Mensaje o /comando"
 	in.CharLimit = 4096
 	in.Focus()
-	return &Model{ctx: ctx, backend: b, input: in, view: viewport.New(), width: 80, height: 24, status: "Conectando…"}
+	return &Model{ctx: ctx, backend: b, drafts: make(map[string]draft), input: in, view: viewport.New(), width: 80, height: 24, status: "Conectando…"}
 }
-func (m *Model) Init() tea.Cmd { return tea.Batch(textinput.Blink, m.list()) }
-func (m *Model) list() tea.Cmd {
+func (m *Model) Init() tea.Cmd { return tea.Batch(textinput.Blink, m.list("")) }
+func (m *Model) list(openID string) tea.Cmd {
+	m.busy = true
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, 10*time.Second)
 		defer cancel()
 		rooms, err := m.backend.List(ctx)
-		return listed{rooms, err}
+		return listed{rooms: rooms, openID: openID, err: err}
 	}
 }
 func wait(ch <-chan client.Event, g int) tea.Cmd {
 	return func() tea.Msg { e, ok := <-ch; return arrived{g, e, ok} }
 }
-func (m *Model) selectRoom() tea.Cmd {
+
+func (m *Model) roomID() string {
+	if len(m.rooms) == 0 {
+		return ""
+	}
+	return m.rooms[m.selected].ID
+}
+
+func (m *Model) rememberDraft() {
+	if text := m.input.Value(); len(m.rooms) > 0 && text != "" {
+		m.drafts[m.roomID()] = draft{text: text, cursor: m.input.Position()}
+	}
+}
+
+func (m *Model) refreshRooms(rooms []protocol.Conversation, openID string) tea.Cmd {
+	m.rememberDraft()
+	currentID := m.roomID()
+	drafts := make(map[string]draft)
+	selected, requested := 0, -1
+	for i, room := range rooms {
+		if saved, ok := m.drafts[room.ID]; ok {
+			drafts[room.ID] = saved
+		}
+		if room.ID == currentID {
+			selected = i
+		}
+		if room.ID == openID {
+			requested = i
+		}
+	}
+	if requested >= 0 {
+		selected = requested
+	}
+	m.drafts = drafts
+	m.rooms = rooms
+	cmd := m.selectRoom(selected)
+	if openID != "" && requested < 0 {
+		m.status = "El chat solicitado ya no aparece en la lista."
+	}
+	return cmd
+}
+
+func (m *Model) selectRoom(selected int) tea.Cmd {
 	if m.cancel != nil {
 		m.cancel()
+		m.cancel = nil
 	}
+	m.selected = selected
 	m.generation++
 	m.seq = 0
 	m.messages = nil
-	m.pending = nil
-	m.busy = false
 	m.fatal = false
 	m.requestView = false
 	m.identityView = ""
 	m.view.SetContent("")
+	m.input.Reset()
 	if len(m.rooms) == 0 {
 		m.status = "Sin conversaciones. Usa /direct USUARIO para solicitar un chat."
 		return nil
 	}
+	room := m.rooms[selected]
+	if saved, ok := m.drafts[room.ID]; ok {
+		m.input.SetValue(saved.text)
+		m.input.SetCursor(saved.cursor)
+		delete(m.drafts, room.ID)
+	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.cancel = cancel
-	m.stream = m.backend.Stream(ctx, m.rooms[m.selected].ID, 0)
+	m.stream = m.backend.Stream(ctx, room.ID, 0)
 	m.status = "Sincronizando historial…"
-	if m.rooms[m.selected].Closed {
+	if room.Closed {
 		m.status = "Conversación cerrada · solo lectura"
 	}
 	return wait(m.stream, m.generation)
@@ -273,13 +333,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.renderMessages()
 		return m, nil
 	case listed:
+		m.busy = false
 		if v.err != nil {
 			m.status = "No se pudieron cargar las conversaciones. Ctrl+L reintenta."
+			if v.openID != "" {
+				m.status = "No se pudo abrir el chat solicitado. Repite /direct USUARIO."
+			}
 			return m, nil
 		}
-		m.rooms = v.rooms
-		m.selected = 0
-		return m, m.selectRoom()
+		return m, m.refreshRooms(v.rooms, v.openID)
+	case clipboardResult:
+		if v.roomID != m.roomID() {
+			return m, nil
+		}
+		msg = v.msg
 	case arrived:
 		if v.generation != m.generation {
 			return m, nil
@@ -341,7 +408,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = "Solicitud enviada; espera la aceptación del destinatario"
 			return m, nil
 		}
-		return m, m.list()
+		return m, m.list(v.chat.ID)
 	case identityResult:
 		m.busy = false
 		if v.err != nil {
@@ -351,12 +418,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if v.verified {
 			m.identityView = ""
 			m.status = "Identidad verificada para " + v.peer
-			return m, m.list()
+			return m, m.list("")
 		}
 		if v.reverified {
 			m.identityView = ""
 			m.status = "Nueva identidad verificada; mensajes antiguos sin descifrar pueden no estar disponibles."
-			return m, m.list()
+			return m, m.list("")
 		}
 		if v.discarded {
 			m.status = fmt.Sprintf("Descartados %d envíos pendientes; revisa si el servidor ya los recibió.", v.count)
@@ -374,15 +441,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Quit
 		case "ctrl+l":
-			if m.pending != nil || m.busy {
+			if m.busy {
+				return m, nil
+			}
+			if m.pending != nil {
 				m.status = "Hay un envío sin confirmar. Ctrl+R reintenta; Esc permite editar."
 				return m, nil
 			}
-			return m, m.list()
+			m.status = "Actualizando conversaciones…"
+			return m, m.list("")
 		case "tab":
 			if len(m.rooms) > 0 && !m.busy && m.pending == nil {
-				m.selected = (m.selected + 1) % len(m.rooms)
-				return m, m.selectRoom()
+				m.rememberDraft()
+				return m, m.selectRoom((m.selected + 1) % len(m.rooms))
 			}
 			return m, nil
 		case "pgup":
@@ -403,7 +474,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "enter":
-			if strings.HasPrefix(m.input.Value(), "/") && !m.busy && m.pending == nil {
+			if m.busy {
+				return m, nil
+			}
+			if strings.HasPrefix(m.input.Value(), "/") && m.pending == nil {
 				return m, m.directCommand()
 			}
 			if len(m.rooms) > 0 && m.rooms[m.selected].Closed {
@@ -414,15 +488,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.status = "Máximo 4096 bytes; sin saltos ni caracteres de control."
 				return m, nil
 			}
-			if !m.busy && m.pending == nil && len(m.rooms) > 0 && !m.fatal && security.Body(m.input.Value()) {
+			if m.pending == nil && len(m.rooms) > 0 && !m.fatal && security.Body(m.input.Value()) {
 				return m, m.send()
 			}
 			return m, nil
 		}
 	}
-	if !m.busy && m.pending == nil {
+	if m.pending == nil && (!m.busy || len(m.rooms) > 0) {
 		var cmd tea.Cmd
 		m.input, cmd = m.input.Update(msg)
+		if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "ctrl+v" && cmd != nil {
+			id := m.roomID()
+			return m, func() tea.Msg { return clipboardResult{roomID: id, msg: cmd()} }
+		}
 		return m, cmd
 	}
 	return m, nil
@@ -466,7 +544,15 @@ func (m *Model) View() tea.View {
 	}
 	title := "Karatty · alpha"
 	status := ansi.Truncate(m.status, m.width, "…")
-	header := ansi.Truncate(strings.Join(tabs, "  "), m.width, "…")
+	header := strings.Join(tabs, "  ")
+	if ansi.StringWidth(header) > m.width {
+		name := security.Display(m.rooms[m.selected].Name)
+		header = "[" + ansi.Truncate(name, m.width-2, "…") + "]"
+		position := fmt.Sprintf("  %d/%d", m.selected+1, len(m.rooms))
+		if ansi.StringWidth(header+position) <= m.width {
+			header += position
+		}
+	}
 	content := ansi.Truncate(title, m.width, "…") + "\n" + header + "\n" + strings.Repeat("─", m.width) + "\n" + m.view.View() + "\n" + strings.Repeat("─", m.width) + "\n" + m.input.View() + "\n" + status + "\n" + ansi.Truncate("/myfingerprint · /fingerprint USUARIO · /verify USUARIO HUELLA · /direct USUARIO · Ctrl+L", m.width, "…")
 	v := tea.NewView(content)
 	v.AltScreen = true

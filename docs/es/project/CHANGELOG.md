@@ -2,11 +2,12 @@
 
 [English](../../../CHANGELOG.md) · **Español** · [Italiano](../../it/project/CHANGELOG.md)
 
-## Sin publicar — actualizaciones de seguridad
+## Sin publicar
 
 - Se requiere Go 1.27.4 en el módulo, CI, Docker y empaquetado para corregir GO-2026-6859.
 - El puente Olm usa vodozemac 0.11.2, con correcciones de borrado de secretos en memoria y claves Ed25519 malformadas.
 - Los binarios publicados de v0.1.0-alpha.1 conservan sus dependencias originales. Las correcciones están en el código actual y sus nuevos paquetes de CI.
+- Al cambiar de chat con Tab, cada conversación conserva su borrador en memoria durante la sesión. Ctrl+L mantiene el chat activo aunque cambie el orden de la lista y `/direct USUARIO` abre el directo aceptado. El destinatario sigue visible cuando las pestañas superan el ancho de la terminal.
 
 ## v0.1.0-alpha.1 — alpha experimental
 

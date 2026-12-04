@@ -2,11 +2,12 @@
 
 **English** · [Español](docs/es/project/CHANGELOG.md) · [Italiano](docs/it/project/CHANGELOG.md)
 
-## Unreleased — security updates
+## Unreleased
 
 - Require Go 1.27.4 in the module, CI, Docker and release tooling to address GO-2026-6859.
 - Update the Olm bridge to vodozemac 0.11.2, including its zeroization fixes and malformed Ed25519-key handling.
 - Published v0.1.0-alpha.1 binaries retain their original dependencies. These fixes are in current source and its newly built CI packages.
+- Tab keeps each chat's draft in memory for the session. Ctrl+L keeps the active chat when the list is reordered, and `/direct USER` opens the accepted conversation. The active recipient stays visible when the tabs are too wide for the terminal.
 
 ## v0.1.0-alpha.1 — experimental alpha
 

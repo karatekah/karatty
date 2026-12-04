@@ -2,11 +2,12 @@
 
 [English](../../../CHANGELOG.md) · [Español](../../es/project/CHANGELOG.md) · **Italiano**
 
-## Non pubblicato — aggiornamenti di sicurezza
+## Non pubblicato
 
 - Go 1.27.4 è richiesto nel modulo, CI, Docker e packaging per correggere GO-2026-6859.
 - Il bridge Olm usa vodozemac 0.11.2, con correzioni per azzeramento dei segreti in memoria e chiavi Ed25519 malformate.
 - I binari pubblicati di v0.1.0-alpha.1 mantengono le dipendenze originali. Le correzioni sono nel codice attuale e nei nuovi pacchetti CI.
+- Quando si cambia chat con Tab, la bozza di ogni conversazione resta in memoria per la sessione. Ctrl+L mantiene aperta la chat attiva anche se cambia l'ordine dell'elenco e `/direct UTENTE` apre la conversazione accettata. Il destinatario rimane visibile quando le schede superano la larghezza del terminale.
 
 ## v0.1.0-alpha.1 — alpha sperimentale
 
